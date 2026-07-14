@@ -1,4 +1,4 @@
-"""Normal desktop GUI — single window with form, table, and charts."""
+"""Desktop GUI with left-side tabs: Dashboard, Expenses, Summary."""
 
 import tkinter as tk
 from datetime import date
@@ -9,7 +9,7 @@ import customtkinter as ctk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
-from src.models.expense import Category, Expense
+from src.models.expense import Category
 from src.presentation.formatters import format_currency
 from src.presentation.validators import parse_amount, parse_date
 from src.services.exceptions import ExpenseNotFoundError, ValidationError
@@ -17,7 +17,6 @@ from src.services.expense_service import ExpenseService
 from src.services.report_service import ReportService
 
 
-# Category colors for charts
 CAT_COLORS = {
     Category.TRANSPORT: "#3B82F6",
     Category.ACCOMMODATION: "#8B5CF6",
@@ -30,7 +29,7 @@ CAT_COLORS = {
 
 
 class App(ctk.CTk):
-    """Desktop expense tracker — form, table, and charts in one window."""
+    """Expense Tracker with left-side tab navigation."""
 
     def __init__(
         self, expense_service: ExpenseService, report_service: ReportService
@@ -38,233 +37,395 @@ class App(ctk.CTk):
         super().__init__()
         self._expense_service = expense_service
         self._report_service = report_service
-        self.title("Travel Expense Tracker")
-        self.geometry("1150x700")
+        self.title("Expense Tracker Report")
+        self.geometry("1100x680")
         self.minsize(1000, 600)
         self._build_ui()
-        self._refresh()
 
     def _build_ui(self) -> None:
-        """Build the complete UI layout."""
-        # Main container with two columns
-        self.grid_columnconfigure(0, weight=3)
-        self.grid_columnconfigure(1, weight=2)
-        self.grid_rowconfigure(0, weight=0)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self._build_sidebar()
+        self._build_pages()
+        self._navigate("Dashboard")
 
-        self._build_form_section()
-        self._build_table_section()
-        self._build_charts_section()
+    # ─── Left Side Tabs (Sidebar) ────────────────────────────────────────
+    def _build_sidebar(self) -> None:
+        self._sidebar = ctk.CTkFrame(self, width=180, corner_radius=0, fg_color="#1B2838")
+        self._sidebar.grid(row=0, column=0, sticky="ns")
+        self._sidebar.grid_propagate(False)
 
-    # ─── Add Expense Form ────────────────────────────────────────────────
-    def _build_form_section(self) -> None:
-        """Input form to add expenses."""
-        form = ctk.CTkFrame(self, corner_radius=8)
-        form.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 5))
+        ctk.CTkLabel(
+            self._sidebar, text="Expense Tracker",
+            font=("Segoe UI", 14, "bold"), text_color="#E8ECF0"
+        ).pack(pady=(20, 30), padx=10)
 
-        ctk.CTkLabel(form, text="Add Expense", font=("Segoe UI", 14, "bold")).grid(
-            row=0, column=0, columnspan=6, padx=10, pady=(8, 5), sticky="w"
+        self._nav_buttons: dict[str, ctk.CTkButton] = {}
+        tabs = [
+            ("Dashboard", "📊"),
+            ("Expenses", "💰"),
+            ("Summary", "📈"),
+        ]
+        for name, icon in tabs:
+            btn = ctk.CTkButton(
+                self._sidebar, text=f" {icon}  {name}",
+                font=("Segoe UI", 13), anchor="w",
+                fg_color="transparent", text_color="#E8ECF0",
+                hover_color="#2E4057", height=40,
+                command=lambda n=name: self._navigate(n),
+            )
+            btn.pack(fill="x", padx=10, pady=3)
+            self._nav_buttons[name] = btn
+
+    # ─── Pages ───────────────────────────────────────────────────────────
+    def _build_pages(self) -> None:
+        self._content = ctk.CTkFrame(self, fg_color="transparent")
+        self._content.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
+        self._content.grid_columnconfigure(0, weight=1)
+        self._content.grid_rowconfigure(0, weight=1)
+
+        self._pages: dict[str, ctk.CTkFrame] = {}
+        self._build_dashboard_page()
+        self._build_expenses_page()
+        self._build_summary_page()
+
+    def _navigate(self, name: str) -> None:
+        for page in self._pages.values():
+            page.grid_remove()
+        self._pages[name].grid(row=0, column=0, sticky="nsew")
+        for btn_name, btn in self._nav_buttons.items():
+            btn.configure(fg_color="#2E4057" if btn_name == name else "transparent")
+        if name == "Dashboard":
+            self._refresh_dashboard()
+        elif name == "Expenses":
+            self._refresh_expenses()
+        elif name == "Summary":
+            self._refresh_summary()
+
+    # ─── Dashboard Page ──────────────────────────────────────────────────
+    def _build_dashboard_page(self) -> None:
+        page = ctk.CTkFrame(self._content, fg_color="transparent")
+        self._pages["Dashboard"] = page
+        page.grid_columnconfigure(0, weight=3)
+        page.grid_columnconfigure(1, weight=2)
+        page.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            page, text="Dashboard", font=("Segoe UI", 20, "bold")
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+
+        # Stat cards
+        cards = ctk.CTkFrame(page, fg_color="transparent")
+        cards.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        cards.grid_columnconfigure((0, 1, 2), weight=1)
+        self._card_total = self._make_card(cards, "Total Spent", "$0.00", 0)
+        self._card_count = self._make_card(cards, "Expenses", "0", 1)
+        self._card_avg = self._make_card(cards, "Average", "$0.00", 2)
+
+        # Recent table (left)
+        left = ctk.CTkFrame(page, fg_color="transparent")
+        left.grid(row=2, column=0, sticky="nsew", padx=(0, 5))
+        left.grid_rowconfigure(1, weight=1)
+        left.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(left, text="Recent Expenses", font=("Segoe UI", 13, "bold")).grid(
+            row=0, column=0, sticky="w", pady=(0, 5)
         )
+        tree_f = ctk.CTkFrame(left, fg_color="transparent")
+        tree_f.grid(row=1, column=0, sticky="nsew")
+        tree_f.grid_rowconfigure(0, weight=1)
+        tree_f.grid_columnconfigure(0, weight=1)
+        cols = ("id", "date", "category", "amount", "description")
+        self._dash_tree = ttk.Treeview(tree_f, columns=cols, show="headings", height=8)
+        for c, w in zip(cols, (35, 80, 110, 80, 180)):
+            self._dash_tree.heading(c, text=c.title())
+            self._dash_tree.column(c, width=w)
+        self._dash_tree.grid(row=0, column=0, sticky="nsew")
 
-        # Amount
-        ctk.CTkLabel(form, text="Amount:").grid(row=1, column=0, padx=(10, 2), pady=8, sticky="w")
-        self._amount = ctk.CTkEntry(form, placeholder_text="0.00", width=100)
-        self._amount.grid(row=1, column=1, padx=2, pady=8)
+        # Pie chart (right)
+        right = ctk.CTkFrame(page, corner_radius=8)
+        right.grid(row=2, column=1, sticky="nsew", padx=(5, 0))
+        pie_container = tk.Frame(right)
+        pie_container.pack(fill="both", expand=True, padx=5, pady=5)
+        self._dash_pie_fig = Figure(figsize=(3.5, 3), dpi=85)
+        self._dash_pie_ax = self._dash_pie_fig.add_subplot(111)
+        self._dash_pie_canvas = FigureCanvasTkAgg(self._dash_pie_fig, master=pie_container)
+        self._dash_pie_canvas.get_tk_widget().pack(fill="both", expand=True)
 
-        # Category
-        ctk.CTkLabel(form, text="Category:").grid(row=1, column=2, padx=(10, 2), pady=8, sticky="w")
-        self._category = ctk.CTkOptionMenu(
-            form, values=[c.value for c in Category], width=150
+    def _make_card(self, parent, label, value, col):
+        card = ctk.CTkFrame(parent, corner_radius=8, height=75)
+        card.grid(row=0, column=col, padx=5, sticky="ew")
+        card.grid_propagate(False)
+        ctk.CTkLabel(card, text=label, font=("Segoe UI", 11)).place(x=15, y=10)
+        val_lbl = ctk.CTkLabel(card, text=value, font=("Segoe UI", 18, "bold"))
+        val_lbl.place(x=15, y=35)
+        return val_lbl
+
+    # ─── Expenses Page ───────────────────────────────────────────────────
+    def _build_expenses_page(self) -> None:
+        page = ctk.CTkFrame(self._content, fg_color="transparent")
+        self._pages["Expenses"] = page
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(3, weight=1)
+
+        ctk.CTkLabel(
+            page, text="Expenses", font=("Segoe UI", 20, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        # Add form
+        form = ctk.CTkFrame(page, corner_radius=8)
+        form.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(form, text="Add Expense", font=("Segoe UI", 13, "bold")).grid(
+            row=0, column=0, columnspan=6, padx=10, pady=(10, 5), sticky="w"
         )
-        self._category.grid(row=1, column=3, padx=2, pady=8)
-
-        # Description
-        ctk.CTkLabel(form, text="Description:").grid(row=2, column=0, padx=(10, 2), pady=8, sticky="w")
-        self._description = ctk.CTkEntry(form, placeholder_text="Enter description", width=250)
-        self._description.grid(row=2, column=1, columnspan=3, padx=2, pady=8, sticky="ew")
-
-        # Date
-        ctk.CTkLabel(form, text="Date:").grid(row=2, column=4, padx=(10, 2), pady=8, sticky="w")
-        self._date = ctk.CTkEntry(form, placeholder_text="YYYY-MM-DD", width=120)
-        self._date.grid(row=2, column=5, padx=(2, 10), pady=8)
-        self._date.insert(0, date.today().isoformat())
-
-        # Add button
+        ctk.CTkLabel(form, text="Amount:").grid(row=1, column=0, padx=(10, 3), pady=8, sticky="w")
+        self._exp_amount = ctk.CTkEntry(form, placeholder_text="0.00", width=90)
+        self._exp_amount.grid(row=1, column=1, padx=3, pady=8)
+        ctk.CTkLabel(form, text="Category:").grid(row=1, column=2, padx=(10, 3), pady=8, sticky="w")
+        self._exp_category = ctk.CTkOptionMenu(form, values=[c.value for c in Category], width=140)
+        self._exp_category.grid(row=1, column=3, padx=3, pady=8)
+        ctk.CTkLabel(form, text="Date:").grid(row=1, column=4, padx=(10, 3), pady=8, sticky="w")
+        self._exp_date = ctk.CTkEntry(form, placeholder_text="YYYY-MM-DD", width=110)
+        self._exp_date.grid(row=1, column=5, padx=(3, 10), pady=8)
+        self._exp_date.insert(0, date.today().isoformat())
+        ctk.CTkLabel(form, text="Description:").grid(row=2, column=0, padx=(10, 3), pady=8, sticky="w")
+        self._exp_desc = ctk.CTkEntry(form, placeholder_text="Description", width=280)
+        self._exp_desc.grid(row=2, column=1, columnspan=3, padx=3, pady=8, sticky="ew")
         ctk.CTkButton(
             form, text="Add Expense", width=120, fg_color="#10B981",
             hover_color="#059669", command=self._add_expense
-        ).grid(row=1, column=4, columnspan=2, padx=10, pady=8)
+        ).grid(row=2, column=4, columnspan=2, padx=10, pady=8)
 
-        form.grid_columnconfigure(1, weight=1)
-
-    # ─── Expense Table ───────────────────────────────────────────────────
-    def _build_table_section(self) -> None:
-        """Scrollable expense table with delete button."""
-        table_frame = ctk.CTkFrame(self, corner_radius=8)
-        table_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=5)
-        table_frame.grid_rowconfigure(1, weight=1)
-        table_frame.grid_columnconfigure(0, weight=1)
-
-        # Header with title and delete button
-        hdr = ctk.CTkFrame(table_frame, fg_color="transparent")
-        hdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 2))
-        hdr.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(hdr, text="Expenses", font=("Segoe UI", 13, "bold")).grid(
-            row=0, column=0, sticky="w"
-        )
+        # Filter bar
+        filt = ctk.CTkFrame(page, fg_color="transparent")
+        filt.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        filt.grid_columnconfigure(5, weight=1)
+        ctk.CTkLabel(filt, text="Filter by date:").grid(row=0, column=0, padx=(0, 5))
+        ctk.CTkLabel(filt, text="From:").grid(row=0, column=1, padx=(5, 3))
+        self._filter_from = ctk.CTkEntry(filt, placeholder_text="YYYY-MM-DD", width=110)
+        self._filter_from.grid(row=0, column=2, padx=3)
+        ctk.CTkLabel(filt, text="To:").grid(row=0, column=3, padx=(10, 3))
+        self._filter_to = ctk.CTkEntry(filt, placeholder_text="YYYY-MM-DD", width=110)
+        self._filter_to.grid(row=0, column=4, padx=3)
         ctk.CTkButton(
-            hdr, text="Delete Selected", width=120, fg_color="#EF4444",
+            filt, text="Filter", width=70, command=self._refresh_expenses
+        ).grid(row=0, column=5, padx=(10, 3), sticky="w")
+        ctk.CTkButton(
+            filt, text="Clear", width=70, fg_color="gray",
+            hover_color="darkgray", command=self._clear_filter
+        ).grid(row=0, column=6, padx=3, sticky="w")
+        ctk.CTkButton(
+            filt, text="Delete Selected", width=120, fg_color="#EF4444",
             hover_color="#DC2626", command=self._delete_expense
-        ).grid(row=0, column=1, sticky="e")
+        ).grid(row=0, column=7, padx=(10, 0), sticky="e")
 
-        # Treeview table
-        tree_container = ctk.CTkFrame(table_frame, fg_color="transparent")
-        tree_container.grid(row=1, column=0, sticky="nsew", padx=5, pady=5)
-        tree_container.grid_rowconfigure(0, weight=1)
-        tree_container.grid_columnconfigure(0, weight=1)
+        # Table
+        tree_f = ctk.CTkFrame(page, fg_color="transparent")
+        tree_f.grid(row=3, column=0, sticky="nsew")
+        tree_f.grid_rowconfigure(0, weight=1)
+        tree_f.grid_columnconfigure(0, weight=1)
+        cols = ("id", "date", "category", "amount", "description")
+        self._exp_tree = ttk.Treeview(tree_f, columns=cols, show="headings", selectmode="browse")
+        for c, w in zip(cols, (40, 90, 130, 90, 280)):
+            self._exp_tree.heading(c, text=c.title())
+            self._exp_tree.column(c, width=w)
+        scroll = ttk.Scrollbar(tree_f, orient="vertical", command=self._exp_tree.yview)
+        self._exp_tree.configure(yscrollcommand=scroll.set)
+        self._exp_tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
 
-        columns = ("id", "date", "category", "amount", "description")
-        self._tree = ttk.Treeview(
-            tree_container, columns=columns, show="headings", selectmode="browse"
+    # ─── Summary Page ────────────────────────────────────────────────────
+    def _build_summary_page(self) -> None:
+        page = ctk.CTkFrame(self._content, fg_color="transparent")
+        self._pages["Summary"] = page
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            page, text="Summary", font=("Segoe UI", 20, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        # Chart type selector
+        sel_frame = ctk.CTkFrame(page, fg_color="transparent")
+        sel_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(sel_frame, text="Chart Type:").pack(side="left", padx=(0, 10))
+        self._chart_type = ctk.CTkSegmentedButton(
+            sel_frame, values=["Pie Chart", "Bar Chart", "Line Chart"],
+            command=self._on_chart_type_change
         )
-        self._tree.heading("id", text="ID")
-        self._tree.heading("date", text="Date")
-        self._tree.heading("category", text="Category")
-        self._tree.heading("amount", text="Amount")
-        self._tree.heading("description", text="Description")
-        self._tree.column("id", width=40, minwidth=40)
-        self._tree.column("date", width=90, minwidth=80)
-        self._tree.column("category", width=130, minwidth=100)
-        self._tree.column("amount", width=90, minwidth=70)
-        self._tree.column("description", width=200, minwidth=150)
+        self._chart_type.set("Pie Chart")
+        self._chart_type.pack(side="left")
+        self._summary_info = ctk.CTkLabel(sel_frame, text="", font=("Segoe UI", 11))
+        self._summary_info.pack(side="right", padx=10)
 
-        scrollbar = ttk.Scrollbar(tree_container, orient="vertical", command=self._tree.yview)
-        self._tree.configure(yscrollcommand=scrollbar.set)
-        self._tree.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
+        # Chart area
+        chart_frame = ctk.CTkFrame(page, corner_radius=8)
+        chart_frame.grid(row=2, column=0, sticky="nsew")
+        chart_container = tk.Frame(chart_frame)
+        chart_container.pack(fill="both", expand=True, padx=10, pady=10)
+        self._sum_fig = Figure(figsize=(8, 4.5), dpi=90)
+        self._sum_ax = self._sum_fig.add_subplot(111)
+        self._sum_canvas = FigureCanvasTkAgg(self._sum_fig, master=chart_container)
+        self._sum_canvas.get_tk_widget().pack(fill="both", expand=True)
 
-    # ─── Charts Panel ────────────────────────────────────────────────────
-    def _build_charts_section(self) -> None:
-        """Pie chart and bar chart on the right side."""
-        charts = ctk.CTkFrame(self, corner_radius=8)
-        charts.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(5, 10), pady=10)
-        charts.grid_rowconfigure((0, 1), weight=1)
-        charts.grid_columnconfigure(0, weight=1)
-
-        # Summary label at top
-        self._summary = ctk.CTkLabel(
-            charts, text="", font=("Segoe UI", 12, "bold"), anchor="w"
-        )
-        self._summary.grid(row=0, column=0, sticky="new", padx=10, pady=(10, 0))
-
-        # Pie chart
-        pie_container = tk.Frame(charts)
-        pie_container.grid(row=0, column=0, sticky="nsew", padx=5, pady=(30, 5))
-        self._pie_fig = Figure(figsize=(4, 2.8), dpi=85)
-        self._pie_ax = self._pie_fig.add_subplot(111)
-        self._pie_canvas = FigureCanvasTkAgg(self._pie_fig, master=pie_container)
-        self._pie_canvas.get_tk_widget().pack(fill="both", expand=True)
-
-        # Bar chart
-        bar_container = tk.Frame(charts)
-        bar_container.grid(row=1, column=0, sticky="nsew", padx=5, pady=(5, 10))
-        self._bar_fig = Figure(figsize=(4, 2.8), dpi=85)
-        self._bar_ax = self._bar_fig.add_subplot(111)
-        self._bar_canvas = FigureCanvasTkAgg(self._bar_fig, master=bar_container)
-        self._bar_canvas.get_tk_widget().pack(fill="both", expand=True)
+    def _on_chart_type_change(self, value: str) -> None:
+        self._refresh_summary()
 
     # ─── Actions ─────────────────────────────────────────────────────────
     def _add_expense(self) -> None:
-        """Validate form and add the expense."""
         try:
-            amount = parse_amount(self._amount.get())
-            category = Category(self._category.get())
-            desc = self._description.get().strip()
+            amount = parse_amount(self._exp_amount.get())
+            category = Category(self._exp_category.get())
+            desc = self._exp_desc.get().strip()
             if not desc:
                 messagebox.showwarning("Validation", "Description is required.")
                 return
-            exp_date = parse_date(self._date.get())
+            exp_date = parse_date(self._exp_date.get())
             self._expense_service.add_expense(amount, category, desc, exp_date)
-            # Clear form
-            self._amount.delete(0, "end")
-            self._description.delete(0, "end")
-            self._date.delete(0, "end")
-            self._date.insert(0, date.today().isoformat())
-            self._refresh()
+            self._exp_amount.delete(0, "end")
+            self._exp_desc.delete(0, "end")
+            self._exp_date.delete(0, "end")
+            self._exp_date.insert(0, date.today().isoformat())
+            self._refresh_expenses()
+            messagebox.showinfo("Success", "Expense added!")
         except (ValueError, ValidationError) as e:
             messagebox.showerror("Error", str(e))
 
     def _delete_expense(self) -> None:
-        """Delete the selected expense from the table."""
-        selected = self._tree.selection()
+        selected = self._exp_tree.selection()
         if not selected:
             messagebox.showinfo("Info", "Select an expense to delete.")
             return
-        item = self._tree.item(selected[0])
+        item = self._exp_tree.item(selected[0])
         expense_id = int(item["values"][0])
-        confirm = messagebox.askyesno("Confirm", "Delete this expense?")
-        if confirm:
+        if messagebox.askyesno("Confirm", "Delete this expense?"):
             try:
                 self._expense_service.delete_expense(expense_id)
-                self._refresh()
+                self._refresh_expenses()
             except ExpenseNotFoundError:
-                self._refresh()
+                self._refresh_expenses()
 
-    # ─── Refresh All ─────────────────────────────────────────────────────
-    def _refresh(self) -> None:
-        """Reload table, charts, and summary."""
-        self._refresh_table()
-        self._refresh_summary()
-        self._refresh_pie()
-        self._refresh_bar()
+    def _clear_filter(self) -> None:
+        self._filter_from.delete(0, "end")
+        self._filter_to.delete(0, "end")
+        self._refresh_expenses()
 
-    def _refresh_table(self) -> None:
-        """Reload the expense table."""
-        for item in self._tree.get_children():
-            self._tree.delete(item)
-        for exp in self._expense_service.get_all():
-            self._tree.insert("", "end", values=(
+    # ─── Refresh ─────────────────────────────────────────────────────────
+    def _refresh_dashboard(self) -> None:
+        total = self._report_service.grand_total()
+        expenses = self._expense_service.get_all()
+        count = len(expenses)
+        avg = total / count if count > 0 else Decimal("0")
+        self._card_total.configure(text=format_currency(total))
+        self._card_count.configure(text=str(count))
+        self._card_avg.configure(text=format_currency(avg))
+        for item in self._dash_tree.get_children():
+            self._dash_tree.delete(item)
+        for exp in expenses[-5:]:
+            self._dash_tree.insert("", "end", values=(
                 exp.id, exp.date.isoformat(), exp.category.value,
                 format_currency(exp.amount), exp.description
             ))
-
-    def _refresh_summary(self) -> None:
-        """Update the summary text."""
-        total = self._report_service.grand_total()
-        count = len(self._expense_service.get_all())
-        self._summary.configure(text=f"Total: {format_currency(total)}  |  Expenses: {count}")
-
-    def _refresh_pie(self) -> None:
-        """Draw the category pie chart."""
-        self._pie_ax.clear()
+        # Pie chart
+        self._dash_pie_ax.clear()
         data = self._report_service.category_percentage()
         if data:
             labels = [c.value.replace("_", " ").title() for c in data.keys()]
             sizes = list(data.values())
             colors = [CAT_COLORS[c] for c in data.keys()]
-            self._pie_ax.pie(
+            self._dash_pie_ax.pie(
                 sizes, labels=labels, colors=colors,
                 autopct="%1.0f%%", startangle=90, textprops={"fontsize": 8}
             )
-            self._pie_ax.set_title("Spending by Category", fontsize=10, fontweight="bold")
-        else:
-            self._pie_ax.text(0.5, 0.5, "No data", ha="center", fontsize=11)
-        self._pie_fig.tight_layout()
-        self._pie_canvas.draw()
+            self._dash_pie_ax.set_title("By Category", fontsize=10, fontweight="bold")
+        self._dash_pie_fig.tight_layout()
+        self._dash_pie_canvas.draw()
 
-    def _refresh_bar(self) -> None:
-        """Draw the monthly bar chart."""
-        self._bar_ax.clear()
-        data = self._report_service.monthly_totals()
-        if data:
-            months = sorted(data.keys())
-            amounts = [float(data[m]) for m in months]
-            self._bar_ax.bar(months, amounts, color="#3B82F6", width=0.5)
-            self._bar_ax.set_title("Monthly Spending", fontsize=10, fontweight="bold")
-            self._bar_ax.set_ylabel("$", fontsize=9)
-            self._bar_ax.spines[["top", "right"]].set_visible(False)
-            self._bar_ax.tick_params(labelsize=8)
+    def _refresh_expenses(self) -> None:
+        expenses = self._expense_service.get_all()
+        # Apply date filter
+        from_raw = self._filter_from.get().strip()
+        to_raw = self._filter_to.get().strip()
+        if from_raw and to_raw:
+            try:
+                start = parse_date(from_raw)
+                end = parse_date(to_raw)
+                expenses = [e for e in expenses if start <= e.date <= end]
+            except ValueError:
+                pass
+        for item in self._exp_tree.get_children():
+            self._exp_tree.delete(item)
+        for exp in expenses:
+            self._exp_tree.insert("", "end", values=(
+                exp.id, exp.date.isoformat(), exp.category.value,
+                format_currency(exp.amount), exp.description
+            ))
+
+    def _refresh_summary(self) -> None:
+        chart_type = self._chart_type.get()
+        self._sum_ax.clear()
+        total = self._report_service.grand_total()
+        by_cat = self._report_service.total_by_category()
+        monthly = self._report_service.monthly_totals()
+        # Summary text
+        parts = [f"Total: {format_currency(total)}"]
+        if by_cat:
+            top = max(by_cat, key=by_cat.get)
+            parts.append(f"Top: {top.value} ({format_currency(by_cat[top])})")
+        self._summary_info.configure(text="  |  ".join(parts))
+
+        if chart_type == "Pie Chart":
+            self._draw_summary_pie(by_cat)
+        elif chart_type == "Bar Chart":
+            self._draw_summary_bar(monthly)
+        elif chart_type == "Line Chart":
+            self._draw_summary_line(monthly)
+
+        self._sum_fig.tight_layout()
+        self._sum_canvas.draw()
+
+    def _draw_summary_pie(self, by_cat: dict) -> None:
+        if by_cat:
+            labels = [c.value.replace("_", " ").title() for c in by_cat.keys()]
+            sizes = [float(v) for v in by_cat.values()]
+            colors = [CAT_COLORS[c] for c in by_cat.keys()]
+            self._sum_ax.pie(
+                sizes, labels=labels, colors=colors,
+                autopct="%1.1f%%", startangle=90, textprops={"fontsize": 10}
+            )
+            self._sum_ax.set_title("Spending by Category", fontsize=13, fontweight="bold")
         else:
-            self._bar_ax.text(0.5, 0.5, "No data", ha="center", fontsize=11)
-        self._bar_fig.tight_layout()
-        self._bar_canvas.draw()
+            self._sum_ax.text(0.5, 0.5, "No data", ha="center", fontsize=12)
+
+    def _draw_summary_bar(self, monthly: dict) -> None:
+        if monthly:
+            months = sorted(monthly.keys())
+            amounts = [float(monthly[m]) for m in months]
+            bars = self._sum_ax.bar(months, amounts, color="#3B82F6", width=0.5)
+            for bar, amt in zip(bars, amounts):
+                self._sum_ax.text(
+                    bar.get_x() + bar.get_width() / 2, bar.get_height(),
+                    f"${amt:,.0f}", ha="center", va="bottom", fontsize=9
+                )
+            self._sum_ax.set_title("Monthly Spending", fontsize=13, fontweight="bold")
+            self._sum_ax.set_ylabel("Amount ($)", fontsize=10)
+            self._sum_ax.spines[["top", "right"]].set_visible(False)
+        else:
+            self._sum_ax.text(0.5, 0.5, "No data", ha="center", fontsize=12)
+
+    def _draw_summary_line(self, monthly: dict) -> None:
+        if monthly:
+            months = sorted(monthly.keys())
+            amounts = [float(monthly[m]) for m in months]
+            self._sum_ax.plot(months, amounts, "o-", color="#8B5CF6", linewidth=2, markersize=8)
+            for i, (m, a) in enumerate(zip(months, amounts)):
+                self._sum_ax.annotate(
+                    f"${a:,.0f}", (m, a), textcoords="offset points",
+                    xytext=(0, 10), ha="center", fontsize=9
+                )
+            self._sum_ax.set_title("Monthly Trend", fontsize=13, fontweight="bold")
+            self._sum_ax.set_ylabel("Amount ($)", fontsize=10)
+            self._sum_ax.spines[["top", "right"]].set_visible(False)
+            self._sum_ax.grid(axis="y", alpha=0.3)
+        else:
+            self._sum_ax.text(0.5, 0.5, "No data", ha="center", fontsize=12)
