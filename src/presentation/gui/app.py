@@ -1,4 +1,4 @@
-"""Desktop GUI with left-side tabs: Dashboard, Expenses, Summary."""
+"""Desktop GUI with left-side tabs: Dashboard, Expenses, Summary, Budget."""
 
 import tkinter as tk
 from datetime import date
@@ -9,9 +9,11 @@ import customtkinter as ctk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
+from src.models.budget import AlertLevel
 from src.models.expense import Category
 from src.presentation.formatters import format_currency
 from src.presentation.validators import parse_amount, parse_date
+from src.services.budget_service import BudgetService
 from src.services.exceptions import ExpenseNotFoundError, ValidationError
 from src.services.expense_service import ExpenseService
 from src.services.report_service import ReportService
@@ -27,16 +29,32 @@ CAT_COLORS = {
     Category.OTHER: "#6B7280",
 }
 
+ALERT_COLORS = {
+    AlertLevel.WARNING: "#F59E0B",
+    AlertLevel.CRITICAL: "#F97316",
+    AlertLevel.EXCEEDED: "#EF4444",
+}
+
+ALERT_LABELS = {
+    AlertLevel.WARNING: "Approaching budget",
+    AlertLevel.CRITICAL: "Nearing limit",
+    AlertLevel.EXCEEDED: "Budget exceeded",
+}
+
 
 class App(ctk.CTk):
     """Expense Tracker with left-side tab navigation."""
 
     def __init__(
-        self, expense_service: ExpenseService, report_service: ReportService
+        self,
+        expense_service: ExpenseService,
+        report_service: ReportService,
+        budget_service: BudgetService | None = None,
     ) -> None:
         super().__init__()
         self._expense_service = expense_service
         self._report_service = report_service
+        self._budget_service = budget_service
         self.title("Expense Tracker Report")
         self.geometry("1100x680")
         self.minsize(1000, 600)
@@ -66,6 +84,7 @@ class App(ctk.CTk):
             ("Dashboard", "📊"),
             ("Expenses", "💰"),
             ("Summary", "📈"),
+            ("Budget", "🎯"),
         ]
         for name, icon in tabs:
             btn = ctk.CTkButton(
@@ -89,6 +108,7 @@ class App(ctk.CTk):
         self._build_dashboard_page()
         self._build_expenses_page()
         self._build_summary_page()
+        self._build_budget_page()
 
     def _navigate(self, name: str) -> None:
         for page in self._pages.values():
@@ -102,6 +122,8 @@ class App(ctk.CTk):
             self._refresh_expenses()
         elif name == "Summary":
             self._refresh_summary()
+        elif name == "Budget":
+            self._refresh_budget()
 
     # ─── Dashboard Page ──────────────────────────────────────────────────
     def _build_dashboard_page(self) -> None:
@@ -109,7 +131,7 @@ class App(ctk.CTk):
         self._pages["Dashboard"] = page
         page.grid_columnconfigure(0, weight=3)
         page.grid_columnconfigure(1, weight=2)
-        page.grid_rowconfigure(2, weight=1)
+        page.grid_rowconfigure(3, weight=1)
 
         ctk.CTkLabel(
             page, text="Dashboard", font=("Segoe UI", 20, "bold")
@@ -123,9 +145,13 @@ class App(ctk.CTk):
         self._card_count = self._make_card(cards, "Expenses", "0", 1)
         self._card_avg = self._make_card(cards, "Average", "$0.00", 2)
 
+        # Budget alerts banner
+        self._alert_frame = ctk.CTkFrame(page, fg_color="transparent")
+        self._alert_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+
         # Recent table (left)
         left = ctk.CTkFrame(page, fg_color="transparent")
-        left.grid(row=2, column=0, sticky="nsew", padx=(0, 5))
+        left.grid(row=3, column=0, sticky="nsew", padx=(0, 5))
         left.grid_rowconfigure(1, weight=1)
         left.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(left, text="Recent Expenses", font=("Segoe UI", 13, "bold")).grid(
@@ -144,7 +170,7 @@ class App(ctk.CTk):
 
         # Pie chart (right)
         right = ctk.CTkFrame(page, corner_radius=8)
-        right.grid(row=2, column=1, sticky="nsew", padx=(5, 0))
+        right.grid(row=3, column=1, sticky="nsew", padx=(5, 0))
         pie_container = tk.Frame(right)
         pie_container.pack(fill="both", expand=True, padx=5, pady=5)
         self._dash_pie_fig = Figure(figsize=(3.5, 3), dpi=85)
@@ -319,6 +345,7 @@ class App(ctk.CTk):
         self._card_total.configure(text=format_currency(total))
         self._card_count.configure(text=str(count))
         self._card_avg.configure(text=format_currency(avg))
+        self._refresh_alerts()
         for item in self._dash_tree.get_children():
             self._dash_tree.delete(item)
         for exp in expenses[-5:]:
@@ -429,3 +456,132 @@ class App(ctk.CTk):
             self._sum_ax.grid(axis="y", alpha=0.3)
         else:
             self._sum_ax.text(0.5, 0.5, "No data", ha="center", fontsize=12)
+
+    # ─── Budget Page ─────────────────────────────────────────────────────
+    def _build_budget_page(self) -> None:
+        page = ctk.CTkFrame(self._content, fg_color="transparent")
+        self._pages["Budget"] = page
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            page, text="Budget Settings", font=("Segoe UI", 20, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        # Set budget form
+        form = ctk.CTkFrame(page, corner_radius=8)
+        form.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(
+            form, text="Set Category Budget", font=("Segoe UI", 13, "bold")
+        ).grid(row=0, column=0, columnspan=4, padx=10, pady=(10, 5), sticky="w")
+        ctk.CTkLabel(form, text="Category:").grid(
+            row=1, column=0, padx=(10, 3), pady=8, sticky="w"
+        )
+        self._budget_category = ctk.CTkOptionMenu(
+            form, values=[c.value for c in Category], width=160
+        )
+        self._budget_category.grid(row=1, column=1, padx=3, pady=8)
+        ctk.CTkLabel(form, text="Limit ($):").grid(
+            row=1, column=2, padx=(10, 3), pady=8, sticky="w"
+        )
+        self._budget_limit = ctk.CTkEntry(
+            form, placeholder_text="0.00", width=100
+        )
+        self._budget_limit.grid(row=1, column=3, padx=3, pady=8)
+        ctk.CTkButton(
+            form, text="Set Budget", width=110, fg_color="#10B981",
+            hover_color="#059669", command=self._set_budget
+        ).grid(row=1, column=4, padx=10, pady=8)
+        ctk.CTkButton(
+            form, text="Remove", width=90, fg_color="#EF4444",
+            hover_color="#DC2626", command=self._remove_budget
+        ).grid(row=1, column=5, padx=(0, 10), pady=8)
+
+        # Budget status table
+        tree_f = ctk.CTkFrame(page, fg_color="transparent")
+        tree_f.grid(row=2, column=0, sticky="nsew")
+        tree_f.grid_rowconfigure(0, weight=1)
+        tree_f.grid_columnconfigure(0, weight=1)
+        cols = ("category", "limit", "spent", "percentage", "status")
+        self._budget_tree = ttk.Treeview(
+            tree_f, columns=cols, show="headings", height=10
+        )
+        for c, w in zip(cols, (140, 100, 100, 100, 140)):
+            self._budget_tree.heading(c, text=c.title())
+            self._budget_tree.column(c, width=w)
+        self._budget_tree.grid(row=0, column=0, sticky="nsew")
+
+    # ─── Budget Actions ──────────────────────────────────────────────────
+    def _set_budget(self) -> None:
+        if not self._budget_service:
+            messagebox.showwarning("Unavailable", "Budget service not configured.")
+            return
+        try:
+            category = Category(self._budget_category.get())
+            limit = parse_amount(self._budget_limit.get())
+            self._budget_service.set_budget(category, limit)
+            self._budget_limit.delete(0, "end")
+            self._refresh_budget()
+            messagebox.showinfo("Success", f"Budget set for {category.value}.")
+        except (ValueError, ValidationError) as e:
+            messagebox.showerror("Error", str(e))
+
+    def _remove_budget(self) -> None:
+        if not self._budget_service:
+            return
+        category = Category(self._budget_category.get())
+        self._budget_service.remove_budget(category)
+        self._refresh_budget()
+
+    def _refresh_budget(self) -> None:
+        if not self._budget_service:
+            return
+        for item in self._budget_tree.get_children():
+            self._budget_tree.delete(item)
+        budgets = self._budget_service.get_all_budgets()
+        totals = self._report_service.total_by_category()
+        for category, config in budgets.items():
+            spent = totals.get(category, Decimal("0"))
+            pct = (spent / config.limit * 100) if config.limit > 0 else Decimal("0")
+            status = self._get_status_label(pct)
+            self._budget_tree.insert("", "end", values=(
+                category.value,
+                format_currency(config.limit),
+                format_currency(spent),
+                f"{pct:.1f}%",
+                status,
+            ))
+
+    def _get_status_label(self, percentage: Decimal) -> str:
+        """Return a human-readable status based on budget percentage."""
+        if percentage >= 100:
+            return "EXCEEDED"
+        if percentage >= 80:
+            return "Nearing limit"
+        if percentage >= 50:
+            return "Approaching"
+        return "On track"
+
+    # ─── Dashboard Alerts ────────────────────────────────────────────────
+    def _refresh_alerts(self) -> None:
+        """Update budget alert banners on the dashboard."""
+        for widget in self._alert_frame.winfo_children():
+            widget.destroy()
+        if not self._budget_service:
+            return
+        alerts = self._budget_service.check_alerts()
+        for alert in alerts[:3]:
+            color = ALERT_COLORS[alert.level]
+            label_text = ALERT_LABELS[alert.level]
+            text = (
+                f"  {label_text}: {alert.category.value} — "
+                f"{format_currency(alert.spent)} / {format_currency(alert.limit)} "
+                f"({alert.percentage:.0f}%)"
+            )
+            banner = ctk.CTkLabel(
+                self._alert_frame, text=text,
+                font=("Segoe UI", 11, "bold"), text_color="white",
+                fg_color=color, corner_radius=6, height=28,
+                anchor="w", padx=10,
+            )
+            banner.pack(fill="x", pady=1)
