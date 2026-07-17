@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cd \"c:/Users/npolakala001/OneDrive - PwC/Documents/Claude PT/Travel Expense\" && mkdir -p src/models src/data src/services src/presentation data tests)"
+    ],
+    "additionalDirectories": [
+      "c:\\Users\\npolakala001\\OneDrive - PwC\\Documents\\Claude PT\\Travel Expense\\src"
+    ]
+  }
+}

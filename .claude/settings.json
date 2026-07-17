@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Hello from PreToolUse hook!' >&2"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"$(date '+%Y-%m-%d %H:%M:%S') | Tool: $CLAUDE_TOOL_NAME | Files: ${CLAUDE_FILE_PATHS:-none} | Status: ${CLAUDE_TOOL_STATUS:-complete}\" >> logs/activity.log"
+          }
+        ]
+      }
+    ]
+  }
+}
